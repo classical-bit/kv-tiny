@@ -24,3 +24,6 @@ jobs:
 
       - name: Build CLI
         run: go build -o kv-tiny ./cmd/kv-tiny
+
+      - name: Build WASM demo
+        run: GOOS=js GOARCH=wasm go build -o /tmp/kv-tiny.wasm ./cmd/wasm

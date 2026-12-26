@@ -63,7 +63,8 @@ type DB struct {
 	mu             sync.RWMutex
 	path           string
 	opts           Options
-	file           *os.File
+	fs             fileSystem
+	file           file
 	keydir         map[string]entry
 	writeOffset    int64
 	totalRecords   int64
@@ -78,28 +79,32 @@ type DB struct {
 //
 // If opts is nil, DefaultOptions() is used.
 func Open(path string, opts *Options) (*DB, error) {
+	return openWithFS(path, opts, osFS{})
+}
+
+func openWithFS(path string, opts *Options, fs fileSystem) (*DB, error) {
 	if path == "" {
 		return nil, fmt.Errorf("kv-tiny: path must not be empty")
 	}
 
-	absPath, err := filepath.Abs(path)
+	absPath, err := fs.Abs(path)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
+	if err := fs.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
 		return nil, err
 	}
 
 	// Best-effort cleanup of any leftover temporary file from an interrupted compaction.
-	_ = os.Remove(absPath + compactTempSuffix)
+	_ = fs.Remove(absPath + compactTempSuffix)
 
 	cfg := DefaultOptions()
 	if opts != nil {
 		cfg = *opts
 	}
 
-	f, err := os.OpenFile(absPath, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := fs.Open(absPath, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -107,6 +112,7 @@ func Open(path string, opts *Options) (*DB, error) {
 	db := &DB{
 		path:   absPath,
 		opts:   cfg,
+		fs:     fs,
 		file:   f,
 		keydir: make(map[string]entry),
 	}
@@ -123,11 +129,10 @@ func Open(path string, opts *Options) (*DB, error) {
 // Torn trailing writes (truncated header, truncated payload, or CRC mismatch at
 // EOF) are truncated back to the last valid record offset.
 func (db *DB) recover() error {
-	info, err := db.file.Stat()
+	fileSize, err := db.file.Size()
 	if err != nil {
 		return err
 	}
-	fileSize := info.Size()
 
 	var (
 		offset       int64
@@ -385,7 +390,7 @@ func (db *DB) Compact() error {
 	}
 
 	tmpPath := db.path + compactTempSuffix
-	tmpFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
+	tmpFile, err := db.fs.Open(tmpPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
 	}
@@ -394,7 +399,7 @@ func (db *DB) Compact() error {
 	defer func() {
 		if cleanup {
 			_ = tmpFile.Close()
-			_ = os.Remove(tmpPath)
+			_ = db.fs.Remove(tmpPath)
 		}
 	}()
 
@@ -448,12 +453,12 @@ func (db *DB) Compact() error {
 	}
 	cleanup = false
 
-	if err := os.Rename(tmpPath, db.path); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := db.fs.Rename(tmpPath, db.path); err != nil {
+		_ = db.fs.Remove(tmpPath)
 		return err
 	}
 
-	newFile, err := os.OpenFile(db.path, os.O_CREATE|os.O_RDWR, 0o644)
+	newFile, err := db.fs.Open(db.path, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return err
 	}
@@ -466,7 +471,7 @@ func (db *DB) Compact() error {
 	db.liveBytes = newLiveBytes
 	db.truncatedBytes = 0
 
-	if err := syncDir(filepath.Dir(db.path)); err != nil {
+	if err := db.fs.SyncDir(filepath.Dir(db.path)); err != nil {
 		return err
 	}
 	return nil
@@ -518,13 +523,4 @@ func (db *DB) Close() error {
 		_ = db.file.Sync()
 	}
 	return db.file.Close()
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
 }

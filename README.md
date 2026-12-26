@@ -95,6 +95,20 @@ Flags:
 - `-sync`: fsync after each write (default `true`)
 - `-verify`: verify CRC32 checksum on every `get` (default `false`)
 
+## Interactive WebAssembly Demo
+
+The `docs/` directory contains an interactive WAL visualizer powered by the **real `kv-tiny` Go engine** compiled to WebAssembly over `MemFS` (`cmd/wasm`). You can run `SET`, `GET`, `DEL`, `COMPACT`, simulate torn/corrupted trailing writes, and click **RECOVER** to watch `Open()` truncate back to the last valid record offset.
+
+Rebuild the WASM bundle and preview locally:
+
+```sh
+cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" docs/
+GOOS=js GOARCH=wasm go build -o docs/kv-tiny.wasm ./cmd/wasm
+python3 -m http.server -d docs 8080
+```
+
+Then open `http://localhost:8080`. To publish on GitHub Pages, set **Settings → Pages → Source** to `main` branch, `/docs` folder.
+
 ## Development
 
 ```sh
