@@ -401,6 +401,59 @@ func TestConcurrentAccess(t *testing.T) {
 	wg.Wait()
 }
 
+func TestMemFSRecoveryAndCompaction(t *testing.T) {
+	mem := NewMemFS()
+	db, err := OpenWithMemFS(mem, "demo.kv", &Options{SyncOnWrite: true, VerifyOnRead: true})
+	if err != nil {
+		t.Fatalf("OpenWithMemFS failed: %v", err)
+	}
+	if err := db.Set("a", []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Set("a", []byte("2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Set("b", []byte("3")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := mem.ReadFile("demo.kv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate torn trailing write in memory.
+	if err := mem.WriteFile("demo.kv", raw[:len(raw)-5]); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := OpenWithMemFS(mem, "demo.kv", &Options{SyncOnWrite: true, VerifyOnRead: true})
+	if err != nil {
+		t.Fatalf("reopen MemFS failed: %v", err)
+	}
+	defer reopened.Close()
+
+	st, err := reopened.Stats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.TruncatedBytes == 0 {
+		t.Fatalf("expected truncated bytes on reopen, got 0")
+	}
+	got, err := reopened.Get("a")
+	if err != nil || string(got) != "2" {
+		t.Fatalf("Get(a) = (%q, %v), want (\"2\", nil)", got, err)
+	}
+	if _, err := reopened.Get("b"); !errors.Is(err, ErrKeyNotFound) {
+		t.Fatalf("Get(b) err = %v, want ErrKeyNotFound", err)
+	}
+	if err := reopened.Compact(); err != nil {
+		t.Fatalf("Compact on MemFS failed: %v", err)
+	}
+}
+
 func fileSize(t *testing.T, path string) int64 {
 	t.Helper()
 	info, err := os.Stat(path)

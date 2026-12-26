@@ -1,0 +1,584 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>kv-tiny — WebAssembly WAL Visualizer</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --panel: #161922;
+      --panel-2: #1d212d;
+      --border: #2a3040;
+      --text: #e6e9f2;
+      --muted: #8b93a7;
+      --accent: #6ea8fe;
+      --green: #4ade80;
+      --green-bg: rgba(74, 222, 128, 0.12);
+      --amber: #fbbf24;
+      --amber-bg: rgba(251, 191, 36, 0.12);
+      --red: #f87171;
+      --red-bg: rgba(248, 113, 113, 0.14);
+      --purple: #c084fc;
+      --purple-bg: rgba(192, 132, 252, 0.12);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.45;
+    }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 24px 20px 48px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+    }
+    header h1 {
+      margin: 0;
+      font-size: 1.5rem;
+      font-family: var(--mono);
+      letter-spacing: -0.02em;
+    }
+    header h1 span { color: var(--accent); }
+    .subtitle {
+      color: var(--muted);
+      font-size: 0.92rem;
+      margin: 4px 0 0;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-family: var(--mono);
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .badge.ready { color: var(--green); border-color: rgba(74, 222, 128, 0.35); background: var(--green-bg); }
+    .badge.dirty { color: var(--red); border-color: rgba(248, 113, 113, 0.45); background: var(--red-bg); }
+    header a { color: var(--accent); text-decoration: none; font-size: 0.88rem; }
+    header a:hover { text-decoration: underline; }
+
+    .controls {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    input[type="text"] {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-family: var(--mono);
+      font-size: 0.88rem;
+      min-width: 150px;
+      flex: 1;
+    }
+    input[type="text"]:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    button {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 13px;
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    button:hover:not(:disabled) { border-color: var(--accent); background: #242a3a; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: #1d3557; border-color: #3b6ea5; color: #dbeafe; }
+    button.primary:hover:not(:disabled) { background: #23426d; }
+    button.warn { background: var(--amber-bg); border-color: rgba(251, 191, 36, 0.35); color: var(--amber); }
+    button.danger { background: var(--red-bg); border-color: rgba(248, 113, 113, 0.35); color: var(--red); }
+    button.recover { background: var(--green-bg); border-color: rgba(74, 222, 128, 0.4); color: var(--green); }
+
+    .spacer { flex: 1; }
+
+    .status {
+      padding: 9px 12px;
+      border-radius: 8px;
+      font-family: var(--mono);
+      font-size: 0.84rem;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--muted);
+      margin-bottom: 14px;
+      min-height: 38px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .status.ok { color: var(--text); }
+    .status.err { color: var(--red); border-color: rgba(248, 113, 113, 0.45); background: var(--red-bg); }
+    .status.dirty { color: var(--amber); border-color: rgba(251, 191, 36, 0.45); background: var(--amber-bg); }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .stat {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .stat .label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .stat .val {
+      font-family: var(--mono);
+      font-size: 1.05rem;
+      font-weight: 600;
+    }
+    .stat.warn .val { color: var(--amber); }
+    .stat.good .val { color: var(--green); }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 1.55fr 1fr;
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 860px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .panel-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 14px;
+      background: var(--panel-2);
+      border-bottom: 1px solid var(--border);
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+    .panel-head span { color: var(--muted); font-family: var(--mono); font-weight: 400; font-size: 0.76rem; }
+
+    .log-list {
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      max-height: 520px;
+      overflow-y: auto;
+    }
+    .record {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 11px;
+      background: var(--bg);
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    .record.stale { opacity: 0.52; }
+    .record.corrupt, .record.torn {
+      border-color: rgba(248, 113, 113, 0.55);
+      background: var(--red-bg);
+    }
+    .record.highlight {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(110, 168, 254, 0.25);
+      opacity: 1;
+    }
+    .rec-top {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+    }
+    .pill.put { background: var(--green-bg); color: var(--green); }
+    .pill.del { background: var(--purple-bg); color: var(--purple); }
+    .pill.torn, .pill.corrupt { background: rgba(248, 113, 113, 0.25); color: var(--red); }
+    .pill.stale { background: var(--panel-2); color: var(--muted); }
+    .offset { color: var(--muted); }
+    .crc { margin-left: auto; color: var(--muted); font-size: 0.72rem; }
+    .crc.ok { color: var(--green); }
+    .crc.bad { color: var(--red); }
+    .rec-body {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+      gap: 6px;
+    }
+    .field {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 4px 7px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .field b { display: block; font-size: 0.64rem; color: var(--muted); font-weight: 500; text-transform: uppercase; }
+    .note { color: var(--red); margin-top: 6px; font-size: 0.75rem; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      color: var(--muted);
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.02);
+    }
+    tr:last-child td { border-bottom: none; }
+    tr.highlight td { background: rgba(110, 168, 254, 0.14); }
+    .empty {
+      padding: 20px;
+      text-align: center;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 0.82rem;
+    }
+
+    .format-note {
+      margin-top: 16px;
+      padding: 12px 14px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .format-note pre {
+      margin: 8px 0 0;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--text);
+      overflow-x: auto;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1><span>kv-tiny</span> / WAL Visualizer</h1>
+        <p class="subtitle">Real Go storage engine running in WebAssembly over an in-memory log file.</p>
+      </div>
+      <div class="row">
+        <span id="engineBadge" class="badge">Loading WASM…</span>
+        <a href="https://github.com/classical-bit/kv-tiny" target="_blank" rel="noreferrer">GitHub ↗</a>
+      </div>
+    </header>
+
+    <section class="controls">
+      <div class="row">
+        <input id="keyInput" type="text" placeholder="key (e.g. user:2)" value="user:2" />
+        <input id="valInput" type="text" placeholder="value (e.g. bob)" value="bob" />
+        <button id="btnSet" class="primary" disabled>SET</button>
+        <button id="btnGet" disabled>GET</button>
+        <button id="btnDel" disabled>DEL</button>
+      </div>
+      <div class="row">
+        <button id="btnCompact" class="warn" disabled>COMPACT</button>
+        <button id="btnCrashTrunc" class="danger" disabled>Crash: Torn Write</button>
+        <button id="btnCrashCorrupt" class="danger" disabled>Crash: Corrupt CRC</button>
+        <button id="btnRecover" class="recover" disabled>RECOVER (Open)</button>
+        <span class="spacer"></span>
+        <button id="btnReset" disabled>Reset Sample</button>
+        <button id="btnClear" disabled>Clear</button>
+      </div>
+    </section>
+
+    <div id="statusBar" class="status">Initializing Go WebAssembly runtime…</div>
+
+    <section class="stats-grid">
+      <div class="stat"><div class="label">File Size</div><div id="stFileSize" class="val">—</div></div>
+      <div class="stat"><div class="label">Live Keys</div><div id="stKeys" class="val">—</div></div>
+      <div class="stat"><div class="label">Total Records</div><div id="stTotal" class="val">—</div></div>
+      <div class="stat warn"><div class="label">Stale Records</div><div id="stStale" class="val">—</div></div>
+      <div class="stat warn"><div class="label">Reclaimable</div><div id="stReclaim" class="val">—</div></div>
+      <div class="stat good"><div class="label">Truncated on Open</div><div id="stTrunc" class="val">—</div></div>
+    </section>
+
+    <div class="layout">
+      <div class="panel">
+        <div class="panel-head">
+          Append-Only Log (<code>demo.kv</code>)
+          <span id="logMeta">0 bytes</span>
+        </div>
+        <div id="logList" class="log-list">
+          <div class="empty">Waiting for WASM engine…</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          In-Memory Index (<code>keydir</code>)
+          <span id="kdMeta">0 keys</span>
+        </div>
+        <div id="kdWrap">
+          <div class="empty">Waiting for WASM engine…</div>
+        </div>
+      </div>
+    </div>
+
+    <section class="format-note">
+      <strong>Binary record format (21-byte fixed little-endian header):</strong>
+      <pre>0       4              12      13        17        21               21+K            21+K+V
++-------+---------------+-------+---------+---------+----------------+---------------+
+| CRC32 |   Timestamp   | Flags | KeySize | ValSize |      Key       |     Value     |
+|  4 B  |      8 B      |  1 B  |   4 B   |   4 B   |   KeySize B    |   ValSize B   |
++-------+---------------+-------+---------+---------+----------------+---------------+
+|&lt;--- IEEE CRC32 covers bytes 4..end -----------------------------------------------&gt;|</pre>
+    </section>
+  </div>
+
+  <script src="wasm_exec.js"></script>
+  <script>
+    const el = (id) => document.getElementById(id);
+    const keyInput = el("keyInput");
+    const valInput = el("valInput");
+    const statusBar = el("statusBar");
+    const engineBadge = el("engineBadge");
+    const logList = el("logList");
+    const kdWrap = el("kdWrap");
+
+    let highlightKey = null;
+
+    function esc(s) {
+      return String(s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function setStatus(text, kind) {
+      statusBar.textContent = text;
+      statusBar.className = "status " + (kind || "ok");
+    }
+
+    function render(resp) {
+      if (!resp) return;
+      if (resp.ok) {
+        setStatus(resp.message || "Ready", resp.dirty ? "dirty" : "ok");
+      } else {
+        setStatus("Error: " + (resp.error || "unknown error"), "err");
+      }
+
+      if (resp.dirty) {
+        engineBadge.textContent = "DAMAGED TAIL";
+        engineBadge.className = "badge dirty";
+      } else {
+        engineBadge.textContent = "WASM READY";
+        engineBadge.className = "badge ready";
+      }
+
+      const st = resp.stats || {};
+      el("stFileSize").textContent = (st.fileSize ?? 0) + " B";
+      el("stKeys").textContent = st.keys ?? 0;
+      el("stTotal").textContent = st.totalRecords ?? 0;
+      el("stStale").textContent = st.staleRecords ?? 0;
+      el("stReclaim").textContent = (st.reclaimableBytes ?? 0) + " B";
+      el("stTrunc").textContent = (st.truncatedBytes ?? 0) + " B";
+
+      const records = resp.records || [];
+      el("logMeta").textContent = `${records.length} record${records.length === 1 ? "" : "s"} · ${resp.rawHexBytes ?? 0} B`;
+
+      if (records.length === 0) {
+        logList.innerHTML = `<div class="empty">Log file is empty (0 bytes). Click SET to append a record.</div>`;
+      } else {
+        logList.innerHTML = records.map((r) => {
+          const isHighlight = highlightKey && !r.stale && r.flag === "PUT" && r.key === highlightKey;
+          const cls = [
+            "record",
+            r.stale ? "stale" : "",
+            r.truncated ? "torn" : "",
+            (!r.crcOk && !r.truncated) ? "corrupt" : "",
+            isHighlight ? "highlight" : "",
+          ].filter(Boolean).join(" ");
+
+          const pillCls = r.flag === "PUT" ? "put" : r.flag === "DEL" ? "del" : "torn";
+          const crcCls = r.crcOk ? "ok" : "bad";
+          const crcText = r.truncated ? "TORN" : (r.crcOk ? `CRC OK ${r.crc}` : `CRC FAIL ${r.crc}`);
+
+          return `
+            <div class="${cls}">
+              <div class="rec-top">
+                <span class="pill ${pillCls}">${esc(r.flag)}</span>
+                ${r.stale ? `<span class="pill stale">STALE</span>` : ""}
+                <span class="offset">[${r.offset}..${r.end}) · ${r.size} B</span>
+                <span class="crc ${crcCls}">${esc(crcText)}</span>
+              </div>
+              ${r.truncated ? "" : `
+                <div class="rec-body">
+                  <div class="field"><b>Key (${r.keySize}B)</b>${esc(r.key)}</div>
+                  <div class="field"><b>Value (${r.valSize}B)</b>${r.flag === "DEL" ? "<em>(tombstone)</em>" : esc(r.value)}</div>
+                  <div class="field"><b>Header</b>21 B</div>
+                </div>
+              `}
+              ${r.note ? `<div class="note">${esc(r.note)}</div>` : ""}
+            </div>
+          `;
+        }).join("");
+      }
+
+      const kd = resp.keydir || [];
+      el("kdMeta").textContent = `${kd.length} live key${kd.length === 1 ? "" : "s"}`;
+      if (kd.length === 0) {
+        kdWrap.innerHTML = `<div class="empty">keydir is empty.</div>`;
+      } else {
+        kdWrap.innerHTML = `
+          <table>
+            <thead>
+              <tr><th>Key</th><th>Rec Off</th><th>Val Off</th><th>Val Size</th></tr>
+            </thead>
+            <tbody>
+              ${kd.map((e) => `
+                <tr class="${highlightKey === e.key ? "highlight" : ""}">
+                  <td>${esc(e.key)}</td>
+                  <td>${e.offset}</td>
+                  <td>${e.valOffset}</td>
+                  <td>${e.valSize} B</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        `;
+      }
+    }
+
+    function call(fn, ...args) {
+      return JSON.parse(globalThis.kvTiny[fn](...args));
+    }
+
+    function wireControls() {
+      const ids = ["btnSet", "btnGet", "btnDel", "btnCompact", "btnCrashTrunc", "btnCrashCorrupt", "btnRecover", "btnReset", "btnClear"];
+      ids.forEach((id) => { el(id).disabled = false; });
+
+      el("btnSet").addEventListener("click", () => {
+        highlightKey = keyInput.value;
+        render(call("set", keyInput.value, valInput.value));
+      });
+      el("btnGet").addEventListener("click", () => {
+        const res = call("get", keyInput.value);
+        highlightKey = res.ok ? keyInput.value : null;
+        if (res.ok && res.hasValue) valInput.value = res.value;
+        render(res);
+      });
+      el("btnDel").addEventListener("click", () => {
+        highlightKey = null;
+        render(call("del", keyInput.value));
+      });
+      el("btnCompact").addEventListener("click", () => {
+        highlightKey = null;
+        render(call("compact"));
+      });
+      el("btnCrashTrunc").addEventListener("click", () => {
+        highlightKey = null;
+        render(call("crashTruncate"));
+      });
+      el("btnCrashCorrupt").addEventListener("click", () => {
+        highlightKey = null;
+        render(call("crashCorrupt"));
+      });
+      el("btnRecover").addEventListener("click", () => {
+        highlightKey = null;
+        render(call("recover"));
+      });
+      el("btnReset").addEventListener("click", () => {
+        highlightKey = null;
+        render(call("reset", true));
+      });
+      el("btnClear").addEventListener("click", () => {
+        highlightKey = null;
+        render(call("reset", false));
+      });
+    }
+
+    async function boot() {
+      try {
+        const go = new Go();
+        const result = await WebAssembly.instantiateStreaming(fetch("kv-tiny.wasm"), go.importObject);
+        go.run(result.instance);
+        // Wait briefly for Go's main() to register globalThis.kvTiny.
+        for (let i = 0; i < 50 && !globalThis.kvTiny; i++) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        if (!globalThis.kvTiny) {
+          throw new Error("kvTiny global was not registered by WASM module");
+        }
+        wireControls();
+        render(call("snapshot"));
+      } catch (err) {
+        engineBadge.textContent = "LOAD FAILED";
+        engineBadge.className = "badge dirty";
+        setStatus("Failed to load kv-tiny.wasm: " + err.message + " (serve docs/ over HTTP, e.g. python3 -m http.server)", "err");
+      }
+    }
+
+    boot();
+  </script>
+</body>
+</html>
