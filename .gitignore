@@ -1,0 +1,4 @@
+# Built CLI binary
+/kv-tiny
+*.kv
+*.compact.tmp
